@@ -28,7 +28,7 @@ with st.expander("How MCP concepts appear in this example"):
         1. **Host**: Streamlit collects the user's question.
         2. **Client**: `agent_client.py` starts the MCP server over stdio.
         3. **Discovery**: The model receives tool names, descriptions, and JSON input schemas.
-        4. **Routing**: Claude decides whether to answer directly or call a tool.
+        4. **Routing**: Gemini decides whether to answer directly or call a tool.
         5. **Execution**: The MCP server runs the selected Python function.
         6. **Feedback**: The tool result is returned to the model for a final answer.
         """

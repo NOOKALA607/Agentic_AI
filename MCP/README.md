@@ -1,6 +1,14 @@
-# MCP Notes Assistant
+# MCP Real-Time Learning Lab
 
-A small Model Context Protocol (MCP) learning application that combines a Streamlit chat interface, an Anthropic model, and MCP tools. It demonstrates basic arithmetic and note-taking, plus a real-world customer-support scenario with order lookup and ticket creation.
+A small Model Context Protocol (MCP) learning application that combines a Streamlit chat interface, Gemini, and MCP tools. It demonstrates basic arithmetic and note-taking, plus a real-world customer-support scenario with order lookup and ticket creation.
+
+## MCP vs. Agentic AI
+
+**Agentic AI** describes AI systems that can work toward a goal by deciding what to do next, using tools, observing the results, and continuing or responding. How independently they act depends on how the application is designed.
+
+**Model Context Protocol (MCP)** is a standard way for an AI application to discover and use external tools and context. An MCP server advertises capabilities (including their descriptions and input schemas); an MCP client connects to the server and makes tool requests on the model's behalf.
+
+They are related, but not alternatives: **Agentic AI is the behavior; MCP is one way to connect that behavior to tools and data.** In this project, Gemini chooses whether to answer directly or call a customer-support tool, while `agent_client.py` uses MCP to discover and invoke tools exposed by `agent_server.py`. The Streamlit app is the host interface, and the client communicates with the server over stdio.
 
 ## Real-world MCP scenario
 
@@ -31,13 +39,13 @@ flowchart TD
     H --> C["MCP client<br/>agent_client.py"]
     C -->|"Starts server process over stdio"| S["MCP server<br/>agent_server.py"]
     C -->|"list_tools(): names, descriptions, schemas"| D["Discovered MCP tools"]
-    D --> M["Claude chooses a response or tool"]
+    D --> M["Gemini chooses a response or tool"]
     H -->|"Question and chat history"| M
     M -->|"Answer directly"| A["Final answer"]
     M -->|"Tool name and arguments"| C
     C -->|"call_tool(name, arguments)"| T["Server runs selected tool"]
     T --> R["Tool result"]
-    R -->|"Result sent back to Claude"| M
+    R -->|"Result sent back to Gemini"| M
     A --> UI["Answer and tool trace shown in Streamlit"]
     C -. "stdio connection stays open during request" .-> S
 ```
@@ -49,7 +57,7 @@ The MCP server does not run a web server or open a network port. `agent_client.p
 | File | Purpose |
 |---|---|
 | [app.py](app.py) | Streamlit web UI and chat-session handling |
-| [agent_client.py](agent_client.py) | MCP client, Anthropic model loop, and tool routing |
+| [agent_client.py](agent_client.py) | MCP client, Gemini model loop, and tool routing |
 | [agent_server.py](agent_server.py) | MCP server and the registered arithmetic, notes, order, and ticket tools |
 | [requirements.txt](requirements.txt) | Runtime Python dependencies |
 | [README.md](README.md) | Project setup and code documentation |
@@ -66,16 +74,16 @@ This is the Streamlit entry point.
 ```python
 import asyncio
 import streamlit as st
-from agent import ask
+from agent_client import ask
 ```
 
-- `asyncio` is used because `agent.ask()` is an asynchronous function.
+- `asyncio` is used because `agent_client.ask()` is an asynchronous function.
 - `streamlit as st` provides the chat UI.
-- `from agent import ask` imports the model/MCP orchestration function.
+- `from agent_client import ask` imports the model/MCP orchestration function.
 
 ```python
-st.title("MCP notes assistant")
-st.caption("Try: What is 5 + 7? or Save a note: learn MCP resources")
+st.title("MCP Real-Time Learning Lab")
+st.caption("Watch MCP discover tools, route a model request, execute the tool, and send results back.")
 ```
 
 These lines create the page title and usage hint.
@@ -136,18 +144,19 @@ history[:] = pending + [{"role": "assistant", "content": answer or "Done."}]
 
 This updates the session history only after a successful request. If the model returns an empty answer, `"Done."` is used as the visible fallback.
 
-## `agent.py`
+## `agent_client.py`
 
-This file connects the UI to Anthropic and the MCP server.
+This file connects the UI to Gemini and the MCP server.
 
 ```python
 from pathlib import Path
-from anthropic import AsyncAnthropic
+from google import genai
+from google.genai import types
 from mcp import Client, StdioServerParameters
 from mcp.client.stdio import stdio_client
 ```
 
-- `AsyncAnthropic` provides the asynchronous Anthropic API client.
+- `google-genai` provides the asynchronous Gemini API client and typed request objects.
 - `Client` manages MCP protocol communication.
 - `StdioServerParameters` describes how to start the child process.
 - `stdio_client` creates the stdio transport.
@@ -155,125 +164,51 @@ from mcp.client.stdio import stdio_client
 ```python
 SERVER = StdioServerParameters(
     command=sys.executable,
-    args=[str(Path(__file__).with_name("server.py"))]
+    args=[str(Path(__file__).with_name("agent_server.py"))]
 )
 ```
 
-The server starts with the same Python interpreter that is running `agent.py`. `Path(__file__).with_name("server.py")` resolves `server.py` in the same directory as `agent.py`, regardless of the directory from which Streamlit was launched.
+The server starts with the same Python interpreter that is running `agent_client.py`. `Path(__file__).with_name("agent_server.py")` resolves the server beside the client, regardless of the directory from which Streamlit was launched.
 
 ```python
-MODEL = "claude-haiku-5-5"
+MODEL = "gemini-3.8-flash"
 ```
 
-This is the Anthropic model name used for every request.
+This selects Gemini 3.8 Flash for each model request.
 
 ```python
 async def ask(history):
 ```
 
-`ask()` accepts a chat-history list and performs the complete model/tool loop asynchronously.
+`ask()` accepts a chat-history list and performs the complete model/tool loop asynchronously. It converts the UI's `user` and `assistant` roles to Gemini's `user` and `model` roles.
 
 ```python
-llm, messages, calls = AsyncAnthropic(), list(history), []
+async with genai.Client().aio as llm:
 ```
 
-Three state values are initialized:
-
-- `llm`: Anthropic API client.
-- `messages`: a copy of the chat history. Copying avoids modifying the caller's list.
-- `calls`: tool-call descriptions used by the UI.
+The async Gemini client is closed automatically when the request finishes. The MCP client similarly starts and closes `agent_server.py` for each request.
 
 ```python
-async with Client(stdio_client(SERVER)) as client:
+types.FunctionDeclaration(
+    name=tool.name,
+    description=tool.description or "",
+    parameters_json_schema=tool.input_schema,
+)
 ```
 
-This starts `server.py`, opens the MCP connection, and guarantees that the connection is closed after the block.
+`client.list_tools()` asks the MCP server for its tools. The client passes each tool's name, description, and JSON schema to Gemini as a function declaration. Gemini can choose a tool, but the MCP client remains responsible for executing it.
 
 ```python
-tools = [{"name": t.name,
-          "description": t.description or "",
-          "input_schema": t.input_schema}
-         for t in (await client.list_tools()).tools]
-```
-
-`client.list_tools()` asks the MCP server for its tools. MCP metadata is converted into the Anthropic tool format: name, description, and JSON input schema.
-
-```python
-for _ in range(5):
-```
-
-The model loop is limited to five tool-use rounds. This prevents an invalid or repetitive model response from starting an endless loop.
-
-```python
-reply = await llm.messages.create(
+reply = await llm.models.generate_content(
     model=MODEL,
-    max_tokens=2000,
-    tools=tools,
-    messages=messages
+    contents=contents,
+    config=types.GenerateContentConfig(tools=tools),
 )
 ```
 
-This sends the conversation to Anthropic with the MCP tools exposed to the model. `max_tokens=2000` limits the model's response length.
+The model loop is limited to five rounds to prevent runaway tool requests.
 
-```python
-if reply.stop_reason != "tool_use":
-```
-
-If the model does not request a tool, its response is treated as final:
-
-```python
-text = "".join(
-    b.text for b in reply.content if b.type == "text"
-)
-return text, calls
-```
-
-Only text content blocks are collected and concatenated. Non-text blocks are ignored.
-
-When `reply.stop_reason` is `"tool_use"`, the assistant tool-request content is added to the conversation:
-
-```python
-messages.append({"role": "assistant", "content": reply.content})
-```
-
-The loop then processes each tool-use block:
-
-```python
-r = await client.call_tool(b.name, b.input)
-```
-
-This invokes the named MCP tool with the arguments selected by the model.
-
-```python
-out = "\n".join(
-    c.text for c in r.content if c.type == "text"
-)
-```
-
-The MCP response may contain several content blocks. Only text blocks are combined into one string for Anthropic.
-
-```python
-calls.append(f"{b.name}({b.input}) returned {out}")
-```
-
-This creates the human-readable tool trace displayed in the Streamlit UI.
-
-```python
-results.append({
-    "type": "tool_result",
-    "tool_use_id": b.id,
-    "content": out,
-    "is_error": bool(r.is_error)
-})
-```
-
-Each result is linked to the matching tool-use block through `tool_use_id`. `is_error` tells Anthropic whether the MCP call failed.
-
-```python
-messages.append({"role": "user", "content": results})
-```
-
-All tool results are sent back to the model as the next turn. The model can answer directly or request another tool.
+If Gemini returns a function call, the client invokes it with `client.call_tool()`, collects the MCP result, and sends that result back as a function response. Gemini then uses the result to produce an answer or request another tool. Calls and results are also returned to the UI as a visible trace.
 
 If five tool rounds are exhausted, the function returns:
 
@@ -283,7 +218,7 @@ Stopped after 5 tool rounds.
 
 along with the tool-call trace.
 
-## `server.py`
+## `agent_server.py`
 
 This file defines the MCP server and exposes Python functions as tools.
 
@@ -305,7 +240,7 @@ This creates a server named `Notes`. The name identifies the server but is not t
 NOTES = Path(__file__).with_name("notes.txt")
 ```
 
-The notes file is placed beside `server.py`. For example, if `server.py` is in `D:\Projects\MCP`, `NOTES` resolves to `D:\Projects\MCP\notes.txt`.
+The notes file is placed beside `agent_server.py`. For example, if `agent_server.py` is in `D:\Projects\MCP`, `NOTES` resolves to `D:\Projects\MCP\notes.txt`.
 
 ### `add(a: float, b: float) -> float`
 
@@ -392,30 +327,31 @@ if __name__ == "__main__":
     mcp.run()
 ```
 
-`mcp.run()` starts only when `server.py` is executed directly. It starts the MCP server using the default stdio transport. `agent.py` starts this file as a subprocess, so this block is what begins MCP communication.
+`mcp.run()` starts only when `agent_server.py` is executed directly. It starts the MCP server using the default stdio transport. `agent_client.py` starts this file as a subprocess, so this block is what begins MCP communication.
 
 ## `requirements.txt`
 
 ```text
 mcp[cli]>=2,<3
-anthropic
+google-genai
 streamlit
 ```
 
 - `mcp[cli]>=2,<3`: installs MCP 2.x packages and CLI extras.
-- `anthropic`: installs the official Python Anthropic API client.
+- `google-genai`: installs Google's official Gemini API client.
+- `python-dotenv`: loads the local `.env` file.
 - `streamlit`: installs the chat UI framework.
 
-## `mcp-app.zip`
+## Gemini API and free tier
 
-This archive is a portable snapshot of the five editable project files: `server.py`, `agent.py`, `app.py`, `requirements.txt`, and `README.md`. It does not contain the virtual environment or generated `notes.txt`.
+The example uses the Gemini Developer API with the `gemini-3.8-flash` model. Google's current [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing) lists free input and output for this model on the Free tier, subject to access and usage limits. Free-tier prompts may be used to improve Google's products; review Google's [Gemini API terms](https://aistudio.google.com/docs/terms) before sending sensitive data.
 
 ## Setup on Windows
 
 PowerShell commands:
 
 ```powershell
-cd D:\Projects\MCP
+cd D:\Projects\Agentic_AI\MCP
 
 # Create a project virtual environment
 python -m venv .venv
@@ -427,8 +363,9 @@ python -m venv .venv
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 
-# Set the Anthropic API key for the current PowerShell session
-$env:ANTHROPIC_API_KEY="your-api-key"
+# Create .env from the template, then replace the placeholder with your key
+Copy-Item .env.example .env
+# Edit .env and set GEMINI_API_KEY=your-actual-key
 
 # Start the application
 streamlit run app.py
@@ -437,10 +374,11 @@ streamlit run app.py
 The repository already contains `MCP_Env` if you prefer to use that existing environment:
 
 ```powershell
-cd D:\Projects\MCP
+cd D:\Projects\Agentic_AI\MCP
 .\MCP_Env\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-$env:ANTHROPIC_API_KEY="your-api-key"
+Copy-Item .env.example .env
+# Edit .env and set GEMINI_API_KEY=your-actual-key
 streamlit run app.py
 ```
 
@@ -456,10 +394,11 @@ The normal way to use the tools is through the Streamlit UI:
 
 To keep API keys private:
 
-- Do not commit the API key to source control.
-- The key is read by `AsyncAnthropic` from the `ANTHROPIC_API_KEY` environment variable.
-- Calls are billed according to the Anthropic account and selected model.
+- Put the key in `MCP/.env`; `.gitignore` excludes this file from source control.
+- The committed `.env.example` contains only a placeholder. Never put a real key in it.
+- `agent_client.py` loads the local `.env` file, and the Gemini SDK reads `GEMINI_API_KEY` from the environment.
+- Free-tier availability and quotas depend on Google's current model access and usage limits; check the pricing link above.
 
 ## Runtime data
 
-The application creates `notes.txt` beside `server.py` only when `add_note()` first writes to it. Each note is stored on a separate line. The file is plain text, so it has no database schema or locking mechanism.
+The application creates `notes.txt` beside `agent_server.py` only when `add_note()` first writes to it. Each note is stored on a separate line. The file is plain text, so it has no database schema or locking mechanism.
